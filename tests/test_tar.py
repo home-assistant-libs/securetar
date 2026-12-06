@@ -241,6 +241,53 @@ def test_create_with_error(
             )
 
 
+@pytest.mark.parametrize(
+    ("removed", "expected_tar_items"),
+    [
+        (
+            "README.md",
+            {".", "large_file", "test_symlink", "test1", "test1/script.sh"},
+        ),
+        ("test1", {".", "README.md", "large_file", "test_symlink"}),
+    ],
+)
+def test_create_with_item_removed_after_listing(
+    tmp_path: Path, removed: str, expected_tar_items: set[str]
+) -> None:
+    """Test an item removed after its directory was listed is skipped."""
+    # Prepare test folder
+    temp_orig = tmp_path.joinpath("orig")
+    fixture_data = Path(__file__).parent.joinpath("fixtures/tar_data")
+    shutil.copytree(fixture_data, temp_orig, symlinks=True)
+
+    def remove_when_reached(path: PurePath) -> bool:
+        """Remove the item between the directory listing and adding it."""
+        if path.as_posix() == removed:
+            item = temp_orig / removed
+            if item.is_dir():
+                shutil.rmtree(item)
+            else:
+                item.unlink()
+        return False
+
+    # Create Tarfile
+    temp_tar = tmp_path.joinpath("backup.tar")
+    with SecureTarArchive(temp_tar, "w") as archive:
+        with archive.create_tar("core.tar") as inner_tar_file:
+            atomic_contents_add(
+                inner_tar_file,
+                temp_orig,
+                file_filter=remove_when_reached,
+                arcname=".",
+            )
+
+    with SecureTarArchive(temp_tar, "r") as archive:
+        with archive.tar.extractfile("core.tar") as inner_tar_file_obj:
+            with tarfile.open(fileobj=inner_tar_file_obj, mode="r") as inner_tar_file:
+                members = {tar_info.name for tar_info in inner_tar_file}
+    assert members == expected_tar_items
+
+
 @pytest.mark.parametrize("bufsize", [333, 10240, 4 * 2**20])
 @pytest.mark.parametrize("enable_gzip", [True, False])
 @pytest.mark.parametrize("version", [2, 3])
