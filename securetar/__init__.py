@@ -1888,6 +1888,16 @@ def _atomic_contents_add(
             tar_file.add(
                 directory_item.as_posix(), arcname=item_arcname, recursive=False
             )
+        except FileNotFoundError:
+            # Removed after the directory was listed, so there is nothing to add
+            continue
+        except AddFileError as err:
+            # A subdirectory removed while the recursive call added it
+            if err.path == directory_item and isinstance(
+                err.__cause__, FileNotFoundError
+            ):
+                continue
+            raise
         except (OSError, tarfile.TarError) as err:
             raise AddFileError(
                 directory_item,
