@@ -1242,7 +1242,6 @@ def test_encrypted_gzipped_tar_inside_tar_legacy_format(
                     while data := decrypted.read(bufsize):
                         file.write(data)
 
-            shutil.copy(inner_tar_path, f"./{inner_tar_path.name}.orig")
             # Rewrite the gzip footer
             # Version 1 of SecureTarFile split the gzip footer in two 16-byte parts,
             # combine them back into a single footer.
@@ -1265,7 +1264,6 @@ def test_encrypted_gzipped_tar_inside_tar_legacy_format(
                 file.write(crc)
                 file.write(size_bytes)
                 file.truncate()
-            shutil.copy(inner_tar_path, f"./{inner_tar_path.name}.fixed")
 
             # Check decrypted file is valid gzip, this fails if the padding is not
             # discarded correctly
@@ -1532,12 +1530,12 @@ def test_securetararchive_create_inner_tar_before_open() -> None:
         secure_tar_archive.create_tar("any.tgz")
 
 
-def test_securetararchive_create_inner_tar_read_mode() -> None:
+def test_securetararchive_create_inner_tar_read_mode(tmp_path: Path) -> None:
     """Test SecureTarArchive.create_tar in read mode."""
-    secure_tar_archive = SecureTarArchive(name=Path("test.tar"), mode="w")
+    secure_tar_archive = SecureTarArchive(name=tmp_path.joinpath("test.tar"), mode="w")
     with secure_tar_archive:
         pass
-    secure_tar_archive = SecureTarArchive(name=Path("test.tar"), mode="r")
+    secure_tar_archive = SecureTarArchive(name=tmp_path.joinpath("test.tar"), mode="r")
     with secure_tar_archive:
         with pytest.raises(SecureTarError, match="Archive not open for writing"):
             secure_tar_archive.create_tar("any.tgz")
@@ -1575,9 +1573,9 @@ def test_securetararchive_extract_inner_tar_before_open() -> None:
         secure_tar_archive.extract_tar(tarfile.TarInfo("blah"))
 
 
-def test_securetararchive_extract_inner_tar_write_mode() -> None:
+def test_securetararchive_extract_inner_tar_write_mode(tmp_path: Path) -> None:
     """Test SecureTarArchive.extract_tar in write mode."""
-    secure_tar_archive = SecureTarArchive(name=Path("test.tar"), mode="w")
+    secure_tar_archive = SecureTarArchive(name=tmp_path.joinpath("test.tar"), mode="w")
     with secure_tar_archive:
         with pytest.raises(SecureTarError, match="Archive not open for reading"):
             secure_tar_archive.extract_tar(tarfile.TarInfo("blah"))
@@ -1667,14 +1665,14 @@ def test_securetararchive_import_tar_before_open() -> None:
         secure_tar_archive.import_tar(Mock(), tarinfo)
 
 
-def test_securetararchive_import_tar_read_mode() -> None:
+def test_securetararchive_import_tar_read_mode(tmp_path: Path) -> None:
     """Test SecureTarArchive.import_tar in read mode."""
     tarinfo = tarfile.TarInfo("any.tgz")
     tarinfo.size = 1234
-    secure_tar_archive = SecureTarArchive(name=Path("test.tar"), mode="w")
+    secure_tar_archive = SecureTarArchive(name=tmp_path.joinpath("test.tar"), mode="w")
     with secure_tar_archive:
         pass
-    secure_tar_archive = SecureTarArchive(name=Path("test.tar"), mode="r")
+    secure_tar_archive = SecureTarArchive(name=tmp_path.joinpath("test.tar"), mode="r")
     with secure_tar_archive:
         with pytest.raises(SecureTarError, match="Archive not open for writing"):
             secure_tar_archive.import_tar(Mock(), tarinfo)
@@ -1700,11 +1698,11 @@ def test_securetararchive_validate_password_before_open() -> None:
         secure_tar_archive.validate_password(tarinfo)
 
 
-def test_securetararchive_validate_password_write_mode() -> None:
+def test_securetararchive_validate_password_write_mode(tmp_path: Path) -> None:
     """Test SecureTarArchive.validate_password in write mode."""
     tarinfo = tarfile.TarInfo("any.tgz")
     tarinfo.size = 1234
-    secure_tar_archive = SecureTarArchive(name=Path("test.tar"), mode="w")
+    secure_tar_archive = SecureTarArchive(name=tmp_path.joinpath("test.tar"), mode="w")
     with secure_tar_archive:
         with pytest.raises(SecureTarError, match="Archive not open for reading"):
             secure_tar_archive.validate_password(tarinfo)
@@ -1733,11 +1731,11 @@ def test_securetararchive_validate_before_open() -> None:
         secure_tar_archive.validate(tarinfo)
 
 
-def test_securetararchive_validate_write_mode() -> None:
+def test_securetararchive_validate_write_mode(tmp_path: Path) -> None:
     """Test SecureTarArchive.validate in write mode."""
     tarinfo = tarfile.TarInfo("any.tgz")
     tarinfo.size = 1234
-    secure_tar_archive = SecureTarArchive(name=Path("test.tar"), mode="w")
+    secure_tar_archive = SecureTarArchive(name=tmp_path.joinpath("test.tar"), mode="w")
     with secure_tar_archive:
         with pytest.raises(SecureTarError, match="Archive not open for reading"):
             secure_tar_archive.validate(tarinfo)
@@ -1960,9 +1958,13 @@ def test_securetarfile_size_fileobj() -> None:
     assert secure_tar_file.size == 0
 
 
-def test_securetarfile_size_name() -> None:
+def test_securetarfile_size_name(tmp_path: Path) -> None:
     """Test SecureTarFile.size property when name is used."""
-    secure_tar_file = SecureTarFile(name=Path("test.tar"))
+    tar_path = tmp_path.joinpath("test.tar")
+    secure_tar_file = SecureTarFile(name=tar_path)
+    assert secure_tar_file.size == 0
+
+    tar_path.write_bytes(bytes(10240))
     assert secure_tar_file.size == 0.01
 
 
