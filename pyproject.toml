@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name        = "securetar"
-version     = "2026.10.0"
+version     = "2026.12.0"
 license     = {text = "Apache-2.0"}
 description = "Python module to handle tarfile backups."
 readme      = "README.md"
@@ -20,7 +20,7 @@ requires-python = ">=3.11.0"
 dynamic = ["dependencies"]
 
 [project.urls]
-Homepage = "https://github.com/pvizeli/securetar"
+Homepage = "https://github.com/home-assistant-libs/securetar"
 
 [tool.setuptools.dynamic]
 dependencies = {file = "requirements.txt"}
