@@ -999,7 +999,7 @@ class SecureTarFile:
         if not self._encrypted:
             # Plain tar, no encryption
             # Ignore mypy because of typing issues with the mode and extra args
-            self._tar = tarfile.open(  # type: ignore[call-overload]
+            tar: tarfile.TarFile = tarfile.open(  # type: ignore[call-overload]
                 name=str(self._name),
                 mode=self._tar_mode,
                 dereference=False,
@@ -1007,7 +1007,8 @@ class SecureTarFile:
                 fileobj=self._fileobj,
                 **self._extra_tar_args,
             )
-            return self._tar
+            self._tar = tar
+            return tar
 
         # When encrypted, we have root key context
         if TYPE_CHECKING:
@@ -1059,13 +1060,14 @@ class SecureTarFile:
 
         # Open tar with cipher as fileobj
         # Ignore mypy because of typing issues with the mode and fileobj
-        self._tar = tarfile.open(  # type: ignore[call-overload]
+        tar: tarfile.TarFile = tarfile.open(  # type: ignore[call-overload]
             fileobj=self._cipher_stream,
             mode=self._tar_mode,
             dereference=False,
             bufsize=self._bufsize,
         )
-        return self._tar
+        self._tar = tar
+        return tar
 
     def _open_file(self) -> IO[bytes] | BinaryIO:
         if self._fileobj:
