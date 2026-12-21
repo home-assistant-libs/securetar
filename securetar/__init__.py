@@ -1671,8 +1671,19 @@ class KeyDerivationV3(KeyDerivationStrategy):
             _, _, _, derivation_salt, secretstream_header = struct.unpack(
                 SECURETAR_V3_CIPHER_INIT_FORMAT, cipher_initialization
             )
+            # The validation key and the stream keys are derived from the root
+            # key in the same way and differ only in their salt. A stream key
+            # must therefore never be derived with the validation salt, as it
+            # would be identical to the validation key stored in the header.
+            if derivation_salt == self._validation_salt:
+                raise SecureTarReadError(
+                    "Invalid SecureTar header: derivation salt must differ "
+                    "from validation salt"
+                )
         else:
             derivation_salt = nacl_random(V3_DERIVED_KEY_SALT_SIZE)
+            while derivation_salt == self._validation_salt:
+                derivation_salt = nacl_random(V3_DERIVED_KEY_SALT_SIZE)
             secretstream_header = None  # Will be generated
 
         return SecureTarDerivedKeyMaterialV3(

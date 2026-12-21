@@ -6,6 +6,7 @@ import gzip
 import io
 import os
 import shutil
+import struct
 import tarfile
 import time
 from pathlib import Path, PurePath
@@ -17,8 +18,11 @@ import pytest
 
 import securetar
 from securetar import (
+    SECURETAR_FILE_ID_FORMAT,
+    SECURETAR_FILE_METADATA_FORMAT,
     SECURETAR_MAGIC,
     SECURETAR_V2_HEADER_SIZE,
+    SECURETAR_V3_CIPHER_INIT_FORMAT,
     SECURETAR_V3_HEADER_SIZE,
     V3_SECRETSTREAM_ABYTES,
     V3_SECRETSTREAM_CHUNK_SIZE,
@@ -2099,3 +2103,60 @@ def test_securetarfile_invalid_magic(
     """Test SecureTarFile with invalid magic."""
     with pytest.raises(expected_exception, match=expected_message):
         SecureTarHeader.from_bytes(io.BytesIO(header))
+
+
+def _v3_inner_tar_with_reused_validation_salt(password: str) -> bytes:
+    """Return a v3 inner tar whose derivation salt equals its validation salt."""
+    outer = io.BytesIO()
+    with SecureTarArchive(fileobj=outer, mode="w", password=password) as archive:
+        with archive.create_tar("./test.tar.gz", gzip=True) as inner_tar:
+            tar_info = tarfile.TarInfo("test.txt")
+            tar_info.size = 4
+            inner_tar.addfile(tar_info, io.BytesIO(b"test"))
+    outer.seek(0)
+    with tarfile.open(fileobj=outer) as outer_tar:
+        member_file = outer_tar.extractfile(outer_tar.getmembers()[0])
+        assert member_file is not None
+        data = member_file.read()
+
+    cipher_init_offset = struct.calcsize(SECURETAR_FILE_ID_FORMAT) + struct.calcsize(
+        SECURETAR_FILE_METADATA_FORMAT
+    )
+    root_salt, validation_salt, validation_key, _, secretstream_header = struct.unpack(
+        SECURETAR_V3_CIPHER_INIT_FORMAT,
+        data[cipher_init_offset:SECURETAR_V3_HEADER_SIZE],
+    )
+    cipher_init = struct.pack(
+        SECURETAR_V3_CIPHER_INIT_FORMAT,
+        root_salt,
+        validation_salt,
+        validation_key,
+        validation_salt,
+        secretstream_header,
+    )
+    return data[:cipher_init_offset] + cipher_init + data[SECURETAR_V3_HEADER_SIZE:]
+
+
+def test_v3_derivation_salt_equal_to_validation_salt_rejected() -> None:
+    """Test a v3 header reusing the validation salt as derivation salt is rejected."""
+    password = "hunter2"
+    data = _v3_inner_tar_with_reused_validation_salt(password)
+
+    with pytest.raises(SecureTarReadError, match="derivation salt must differ"):
+        SecureTarFile(fileobj=io.BytesIO(data), password=password).open()
+
+
+def test_v3_derivation_salt_never_equals_validation_salt() -> None:
+    """Test a new derivation salt is drawn again if it equals the validation salt."""
+    strategy = securetar.KeyDerivationV3.create("hunter2")
+    validation_salt = strategy._validation_salt
+    other_salt = bytes(len(validation_salt))
+    assert other_salt != validation_salt
+
+    with patch(
+        "securetar.nacl_random", side_effect=[validation_salt, other_salt]
+    ) as random_mock:
+        key_material = strategy.get_key_material()
+
+    assert random_mock.call_count == 2
+    assert key_material._derivation_salt == other_salt
