@@ -201,18 +201,23 @@ def test_file_filter(
             r"Error adding {temp_orig}/.+ to tarfile: Boom! \(OSError\)",
         ),
         (
-            Path,
-            "is_dir",
+            os,
+            "open",
+            r"Error adding {temp_orig} to tarfile: Boom! \(OSError\)",
+        ),
+        (
+            os,
+            "stat",
             r"Error adding {temp_orig}/.+ to tarfile: Boom! \(OSError\)",
         ),
         (
-            Path,
-            "is_symlink",
-            r"Error adding {temp_orig}/.+ to tarfile: Boom! \(OSError\)",
+            os,
+            "readlink",
+            r"Error adding {temp_orig}/test_symlink to tarfile: Boom! \(OSError\)",
         ),
         (
-            Path,
-            "iterdir",
+            os,
+            "listdir",
             r"Error iterating over {temp_orig}: Boom! \(OSError\)",
         ),
     ],
@@ -292,54 +297,227 @@ def test_create_with_item_removed_after_listing(
     assert members == expected_tar_items
 
 
-@pytest.mark.parametrize(
-    ("remove_after_add", "expected_tar_items"),
-    [
-        (False, {".", "README.md", "large_file", "test_symlink"}),
-        (True, {".", "README.md", "large_file", "test_symlink", "test1"}),
-    ],
-    ids=["before_add", "before_iterdir"],
-)
+@pytest.mark.parametrize("remove_after_add", [False, True])
 def test_create_with_directory_removed_while_added(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    remove_after_add: bool,
-    expected_tar_items: set[str],
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, remove_after_add: bool
 ) -> None:
-    """Test a directory removed after it was classified as a directory is skipped."""
+    """Test a directory removed after it was opened is added without its content."""
     # Prepare test folder
     temp_orig = tmp_path.joinpath("orig")
     fixture_data = Path(__file__).parent.joinpath("fixtures/tar_data")
     shutil.copytree(fixture_data, temp_orig, symlinks=True)
     removed = temp_orig / "test1"
 
-    # Create Tarfile
     temp_tar = tmp_path.joinpath("backup.tar")
-    with SecureTarArchive(temp_tar, "w") as archive:
-        with archive.create_tar("core.tar") as inner_tar_file:
-            add = inner_tar_file.add
+    with tarfile.open(temp_tar, "w") as tar_file:
+        addfile = tar_file.addfile
 
-            def add_and_remove(name: str, *args: Any, **kwargs: Any) -> None:
-                """Remove the directory just before or just after adding it."""
-                if name == removed.as_posix() and not remove_after_add:
-                    shutil.rmtree(removed)
-                add(name, *args, **kwargs)
-                if name == removed.as_posix() and remove_after_add:
-                    shutil.rmtree(removed)
+        def addfile_and_remove(tar_info: tarfile.TarInfo, *args: Any) -> None:
+            """Remove the directory just before or just after adding it."""
+            if tar_info.name == "test1" and not remove_after_add:
+                shutil.rmtree(removed)
+            addfile(tar_info, *args)
+            if tar_info.name == "test1" and remove_after_add:
+                shutil.rmtree(removed)
 
-            monkeypatch.setattr(inner_tar_file, "add", add_and_remove)
-            atomic_contents_add(
-                inner_tar_file,
-                temp_orig,
-                file_filter=lambda _: False,
-                arcname=".",
-            )
+        monkeypatch.setattr(tar_file, "addfile", addfile_and_remove)
+        atomic_contents_add(tar_file, temp_orig, lambda _: False, ".")
 
-    with SecureTarArchive(temp_tar, "r") as archive:
-        with archive.tar.extractfile("core.tar") as inner_tar_file_obj:
-            with tarfile.open(fileobj=inner_tar_file_obj, mode="r") as inner_tar_file:
-                members = {tar_info.name for tar_info in inner_tar_file}
-    assert members == expected_tar_items
+    with tarfile.open(temp_tar) as tar_file:
+        members = {tar_info.name for tar_info in tar_file}
+    assert members == {".", "README.md", "large_file", "test_symlink", "test1"}
+
+
+def test_atomic_contents_add_item_types(tmp_path: Path) -> None:
+    """Test the different types of items are added as such."""
+    temp_orig = tmp_path.joinpath("orig")
+    temp_orig.joinpath("dir").mkdir(parents=True)
+    temp_orig.joinpath("file").write_text("content")
+    temp_orig.joinpath("symlink").symlink_to("file")
+    temp_orig.joinpath("dangling_symlink").symlink_to("does/not/exist")
+    os.link(temp_orig / "file", temp_orig / "hardlink")
+    os.mkfifo(temp_orig / "fifo")
+
+    temp_tar = tmp_path.joinpath("backup.tar")
+    with tarfile.open(temp_tar, "w") as tar_file:
+        atomic_contents_add(tar_file, temp_orig, lambda _: False, ".")
+
+    with tarfile.open(temp_tar) as tar_file:
+        members = {tar_info.name: tar_info for tar_info in tar_file}
+    types = {name: tar_info.type for name, tar_info in members.items()}
+    # Which of the two hard links is added as a link depends on the listing order
+    assert {types.pop("file"), types.pop("hardlink")} == {
+        tarfile.REGTYPE,
+        tarfile.LNKTYPE,
+    }
+    assert types == {
+        ".": tarfile.DIRTYPE,
+        "dir": tarfile.DIRTYPE,
+        "symlink": tarfile.SYMTYPE,
+        "dangling_symlink": tarfile.SYMTYPE,
+        "fifo": tarfile.FIFOTYPE,
+    }
+    assert members["symlink"].linkname == "file"
+    assert members["dangling_symlink"].linkname == "does/not/exist"
+
+
+def test_atomic_contents_add_requires_dir_fd(tmp_path: Path) -> None:
+    """Test a clear error is raised on platforms without dir_fd support."""
+    with (
+        tarfile.open(tmp_path / "backup.tar", "w") as tar_file,
+        patch.object(os, "supports_dir_fd", set()),
+        pytest.raises(NotImplementedError, match="requires a POSIX platform"),
+    ):
+        atomic_contents_add(
+            tar_file, tmp_path, file_filter=lambda _: False, arcname="."
+        )
+
+
+def test_atomic_contents_add_skips_archive_itself(tmp_path: Path) -> None:
+    """Test the archive is not added to itself if it is inside origin_path."""
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    origin.joinpath("file").write_bytes(b"data")
+    archive = origin / "backup.tar"
+
+    with tarfile.open(archive, "w") as tar_file:
+        atomic_contents_add(tar_file, origin, file_filter=lambda _: False, arcname=".")
+
+    with tarfile.open(archive) as tar_file:
+        assert set(tar_file.getnames()) == {".", "file"}
+
+
+def test_atomic_contents_add_parent_replaced_with_symlink(tmp_path: Path) -> None:
+    """Test a directory replaced with a symlink while its content is added.
+
+    The content of the directory which was opened is added, not the content
+    the symlink points to.
+    """
+    temp_orig = tmp_path.joinpath("orig")
+    temp_orig.joinpath("sub").mkdir(parents=True)
+    temp_orig.joinpath("sub", "file").write_text("inside")
+    outside = tmp_path.joinpath("outside")
+    outside.mkdir()
+    outside.joinpath("file").write_text("outside")
+    outside.joinpath("other_file").write_text("outside")
+
+    def replace_when_reached(path: PurePath) -> bool:
+        """Replace the directory with a symlink once its content is added."""
+        if path.as_posix() == "sub/file":
+            temp_orig.joinpath("sub").rename(tmp_path / "moved")
+            temp_orig.joinpath("sub").symlink_to(outside)
+        return False
+
+    temp_tar = tmp_path.joinpath("backup.tar")
+    with tarfile.open(temp_tar, "w") as tar_file:
+        atomic_contents_add(tar_file, temp_orig, replace_when_reached, ".")
+
+    with tarfile.open(temp_tar) as tar_file:
+        assert {tar_info.name for tar_info in tar_file} == {".", "sub", "sub/file"}
+        file = tar_file.extractfile("sub/file")
+        assert file is not None
+        assert file.read() == b"inside"
+
+
+@pytest.mark.parametrize("item", ["sub", "file"])
+def test_atomic_contents_add_item_replaced_with_symlink(
+    tmp_path: Path, item: str
+) -> None:
+    """Test an item replaced with a symlink after it was examined is not followed."""
+    temp_orig = tmp_path.joinpath("orig")
+    temp_orig.joinpath("sub").mkdir(parents=True)
+    temp_orig.joinpath("sub", "inner").write_text("inside")
+    temp_orig.joinpath("file").write_text("inside")
+    outside = tmp_path.joinpath("outside")
+    outside.mkdir()
+    outside.joinpath("inner").write_text("outside")
+    target = outside if item == "sub" else outside / "inner"
+
+    os_stat = os.stat
+
+    def stat_and_replace(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        """Replace the item with a symlink right after it was examined."""
+        result = os_stat(path, *args, **kwargs)
+        if path == item and "dir_fd" in kwargs:
+            temp_orig.joinpath(item).rename(tmp_path / "moved")
+            temp_orig.joinpath(item).symlink_to(target)
+        return result
+
+    temp_tar = tmp_path.joinpath("backup.tar")
+    with (
+        tarfile.open(temp_tar, "w") as tar_file,
+        patch.object(os, "stat", stat_and_replace),
+        pytest.raises(AddFileError, match=f"Error adding {temp_orig / item} to") as exc,
+    ):
+        atomic_contents_add(tar_file, temp_orig, lambda _: False, ".")
+    assert exc.value.path == temp_orig / item
+    assert isinstance(exc.value.__cause__, OSError)
+
+    # Nothing the symlink points to was added
+    with tarfile.open(temp_tar) as tar_file:
+        for tar_info in tar_file:
+            if (file := tar_file.extractfile(tar_info)) is not None:
+                assert file.read() == b"inside"
+
+
+def test_atomic_contents_add_symlink_replaced_with_file(tmp_path: Path) -> None:
+    """Test a symlink replaced with a file after it was examined is not read."""
+    temp_orig = tmp_path.joinpath("orig")
+    temp_orig.mkdir()
+    temp_orig.joinpath("link").symlink_to("target")
+
+    os_stat = os.stat
+
+    def stat_and_replace(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        """Replace the symlink with a file right after it was examined."""
+        result = os_stat(path, *args, **kwargs)
+        if path == "link" and "dir_fd" in kwargs:
+            temp_orig.joinpath("link").unlink()
+            temp_orig.joinpath("link").write_text("content")
+        return result
+
+    temp_tar = tmp_path.joinpath("backup.tar")
+    with (
+        tarfile.open(temp_tar, "w") as tar_file,
+        patch.object(os, "stat", stat_and_replace),
+        pytest.raises(AddFileError, match="link changed while it was added"),
+    ):
+        atomic_contents_add(tar_file, temp_orig, lambda _: False, ".")
+
+    with tarfile.open(temp_tar) as tar_file:
+        assert {tar_info.name for tar_info in tar_file} == {"."}
+
+
+def test_atomic_contents_add_symlink_replaced_with_hard_link(tmp_path: Path) -> None:
+    """Test a symlink replaced with a hard link to an added file is not added."""
+    temp_orig = tmp_path.joinpath("orig")
+    temp_orig.mkdir()
+    temp_orig.joinpath("a").write_text("content")
+    temp_orig.joinpath("b").hardlink_to(temp_orig.joinpath("a"))
+    temp_orig.joinpath("link").symlink_to("target")
+
+    os_stat = os.stat
+
+    def stat_and_replace(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        """Replace the symlink with a hard link right after it was examined."""
+        result = os_stat(path, *args, **kwargs)
+        if path == "link" and "dir_fd" in kwargs:
+            temp_orig.joinpath("link").unlink()
+            temp_orig.joinpath("link").hardlink_to(temp_orig.joinpath("a"))
+        return result
+
+    temp_tar = tmp_path.joinpath("backup.tar")
+    with (
+        tarfile.open(temp_tar, "w") as tar_file,
+        patch.object(os, "stat", stat_and_replace),
+        # Make sure the files are added before the symlink
+        patch.object(os, "listdir", return_value=["a", "b", "link"]),
+        pytest.raises(AddFileError, match="link changed while it was added"),
+    ):
+        atomic_contents_add(tar_file, temp_orig, lambda _: False, ".")
+
+    with tarfile.open(temp_tar) as tar_file:
+        assert {tar_info.name for tar_info in tar_file} == {".", "a", "b"}
 
 
 @pytest.mark.parametrize("bufsize", [333, 10240, 4 * 2**20])
