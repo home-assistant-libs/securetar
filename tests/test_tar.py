@@ -439,6 +439,33 @@ def test_atomic_contents_add_parent_replaced_with_symlink(tmp_path: Path) -> Non
         assert file.read() == b"inside"
 
 
+def test_atomic_contents_add_parent_of_symlink_replaced(tmp_path: Path) -> None:
+    """Test a symlink is not added from where its replaced parent points to."""
+    temp_orig = tmp_path.joinpath("orig")
+    temp_orig.joinpath("sub").mkdir(parents=True)
+    temp_orig.joinpath("sub", "link").symlink_to("inside")
+    outside = tmp_path.joinpath("outside")
+    outside.mkdir()
+    outside.joinpath("link").symlink_to("outside")
+
+    def replace_when_reached(path: PurePath) -> bool:
+        """Replace the directory with a symlink once the symlink is added."""
+        if path.as_posix() == "sub/link":
+            temp_orig.joinpath("sub").rename(tmp_path / "moved")
+            temp_orig.joinpath("sub").symlink_to(outside)
+        return False
+
+    temp_tar = tmp_path.joinpath("backup.tar")
+    with (
+        tarfile.open(temp_tar, "w") as tar_file,
+        pytest.raises(AddFileError, match="link changed while it was added"),
+    ):
+        atomic_contents_add(tar_file, temp_orig, replace_when_reached, ".")
+
+    with tarfile.open(temp_tar) as tar_file:
+        assert {tar_info.name for tar_info in tar_file} == {".", "sub"}
+
+
 @pytest.mark.parametrize("item", ["sub", "file"])
 def test_atomic_contents_add_item_replaced_with_symlink(
     tmp_path: Path, item: str

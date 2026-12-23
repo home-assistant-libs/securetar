@@ -1970,12 +1970,16 @@ def _add_item(
     if not stat.S_ISDIR(mode) and not stat.S_ISREG(mode):
         # Symlinks, FIFOs and device nodes have no data and are not opened.
         # Their metadata is read by path, make sure this gave no file (a hard
-        # link is a file as well) or directory in case the path now leads
-        # elsewhere.
+        # link is a file as well), directory or other symlink in case the path
+        # now leads elsewhere.
         tar_info = tar_file.gettarinfo(item_path.as_posix(), arcname)
         if tar_info is None:
             return
         if tar_info.isreg() or tar_info.islnk() or tar_info.isdir():
+            raise OSError(f"{item_path} changed while it was added")
+        if tar_info.issym() and tar_info.linkname != os.readlink(
+            name, dir_fd=parent_fd
+        ):
             raise OSError(f"{item_path} changed while it was added")
         tar_file.addfile(tar_info)
         return
