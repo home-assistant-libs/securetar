@@ -61,6 +61,13 @@ callback receives the archive-relative `PurePath` of each item and returns
 `True` to exclude it. Errors while adding a file raise `AddFileError`, which
 carries the offending path.
 
+Symlinks below the directory are added as symlinks and are never followed.
+The directory is walked by file descriptor, so this also holds if an item is
+replaced with a symlink while the directory is being added. If the directory
+passed in is itself a symlink to a directory, the directory it points to is
+added. This requires a POSIX platform and a `TarFile` which was not opened
+with `dereference=True`.
+
 Pass `create_version=2` to `SecureTarArchive` to write the legacy AES format.
 
 ## Reading an archive
