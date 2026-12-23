@@ -308,23 +308,32 @@ def test_create_with_directory_removed_while_added(
     shutil.copytree(fixture_data, temp_orig, symlinks=True)
     removed = temp_orig / "test1"
 
+    # Create Tarfile
     temp_tar = tmp_path.joinpath("backup.tar")
-    with tarfile.open(temp_tar, "w") as tar_file:
-        addfile = tar_file.addfile
+    with SecureTarArchive(temp_tar, "w") as archive:
+        with archive.create_tar("core.tar") as inner_tar_file:
+            addfile = inner_tar_file.addfile
 
-        def addfile_and_remove(tar_info: tarfile.TarInfo, *args: Any) -> None:
-            """Remove the directory just before or just after adding it."""
-            if tar_info.name == "test1" and not remove_after_add:
-                shutil.rmtree(removed)
-            addfile(tar_info, *args)
-            if tar_info.name == "test1" and remove_after_add:
-                shutil.rmtree(removed)
+            def addfile_and_remove(tar_info: tarfile.TarInfo, *args: Any) -> None:
+                """Remove the directory just before or just after adding it."""
+                if tar_info.name == "test1" and not remove_after_add:
+                    shutil.rmtree(removed)
+                addfile(tar_info, *args)
+                if tar_info.name == "test1" and remove_after_add:
+                    shutil.rmtree(removed)
 
-        monkeypatch.setattr(tar_file, "addfile", addfile_and_remove)
-        atomic_contents_add(tar_file, temp_orig, lambda _: False, ".")
+            monkeypatch.setattr(inner_tar_file, "addfile", addfile_and_remove)
+            atomic_contents_add(
+                inner_tar_file,
+                temp_orig,
+                file_filter=lambda _: False,
+                arcname=".",
+            )
 
-    with tarfile.open(temp_tar) as tar_file:
-        members = {tar_info.name for tar_info in tar_file}
+    with SecureTarArchive(temp_tar, "r") as archive:
+        with archive.tar.extractfile("core.tar") as inner_tar_file_obj:
+            with tarfile.open(fileobj=inner_tar_file_obj, mode="r") as inner_tar_file:
+                members = {tar_info.name for tar_info in inner_tar_file}
     assert members == {".", "README.md", "large_file", "test_symlink", "test1"}
 
 
@@ -367,6 +376,17 @@ def test_atomic_contents_add_requires_dir_fd(tmp_path: Path) -> None:
         tarfile.open(tmp_path / "backup.tar", "w") as tar_file,
         patch.object(os, "supports_dir_fd", set()),
         pytest.raises(NotImplementedError, match="requires a POSIX platform"),
+    ):
+        atomic_contents_add(
+            tar_file, tmp_path, file_filter=lambda _: False, arcname="."
+        )
+
+
+def test_atomic_contents_add_rejects_dereference(tmp_path: Path) -> None:
+    """Test a TarFile which follows symlinks is rejected."""
+    with (
+        tarfile.open(tmp_path / "backup.tar", "w", dereference=True) as tar_file,
+        pytest.raises(ValueError, match="requires a TarFile with dereference=False"),
     ):
         atomic_contents_add(
             tar_file, tmp_path, file_filter=lambda _: False, arcname="."

@@ -1849,9 +1849,11 @@ def atomic_contents_add(
 ) -> None:
     """Append directories and/or files to the TarFile if file_filter returns False.
 
-    The directory is walked by file descriptor and symlinks are never followed,
-    also not if an item is replaced with a symlink while it is added. This
-    requires a POSIX platform.
+    The directory is walked by file descriptor and symlinks below origin_path
+    are never followed, also not if an item is replaced with a symlink while it
+    is added. If origin_path itself is a symlink to a directory, the directory
+    it points to is added. This requires a POSIX platform and a TarFile which
+    was not opened with dereference=True.
 
     :param file_filter: A filter function, should return True if the item should
     be excluded from the archive. The function should take a single argument, a
@@ -1860,6 +1862,10 @@ def atomic_contents_add(
 
     if not os.supports_dir_fd:
         raise NotImplementedError("atomic_contents_add requires a POSIX platform")
+    if tar_file.dereference:
+        raise ValueError(
+            "atomic_contents_add requires a TarFile with dereference=False"
+        )
 
     if file_filter(PurePath(arcname)):
         return None
@@ -1886,7 +1892,7 @@ def _atomic_contents_add(
     file_filter: Callable[[PurePath], bool],
     arcname: str,
 ) -> None:
-    """Append the directory open as origin_fd and its content to the TarFile."""
+    """Append the directory referenced by origin_fd and its content to the TarFile."""
 
     # Add the directory itself to ensure we also archive empty directories
     try:
@@ -1948,7 +1954,7 @@ def _add_item(
     file_filter: Callable[[PurePath], bool],
     item_arcpath: PurePath,
 ) -> None:
-    """Append an item of the directory open as parent_fd to the TarFile.
+    """Append an item of the directory referenced by parent_fd to the TarFile.
 
     The item is opened relative to its parent directory and without following
     symlinks. Replacing the item or one of its parent directories with a
