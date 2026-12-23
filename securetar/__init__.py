@@ -1843,6 +1843,31 @@ class SecureTarRootKeyContext:
         return strategy.get_key_material(header.cipher_initialization)
 
 
+def backup_tar_filter(member: tarfile.TarInfo, dest_path: str) -> tarfile.TarInfo:
+    """Filter tar members on extraction of a backup.
+
+    To be passed as filter to tarfile's extract and extractall. Applies
+    tarfile.tar_filter, which keeps ownership and permissions, and additionally
+    rejects hard links to a target outside of the destination. Without that, a
+    regular file member of the same name as such a hard link overwrites the
+    link target.
+
+    Symlinks are not restricted, a backup may contain symlinks to anywhere.
+
+    :raises tarfile.FilterError: If the member is rejected.
+    """
+    filtered = tarfile.tar_filter(member, dest_path)
+    if not member.islnk():
+        return filtered
+
+    # Depending on the Python version, data_filter checks the link target as
+    # given or normalized. Normalize first so it checks what gets extracted.
+    linkname = os.path.normpath(member.linkname)
+    # Only called for its link target check, tar_filter has none
+    tarfile.data_filter(member.replace(linkname=linkname, deep=False), dest_path)
+    return filtered.replace(linkname=linkname, deep=False)
+
+
 def atomic_contents_add(
     tar_file: tarfile.TarFile,
     origin_path: Path,
