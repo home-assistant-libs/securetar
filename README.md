@@ -93,6 +93,20 @@ Encrypted inner tar files are opened in stream mode because the ciphertext is
 not seekable. Random access to members, such as `getmember` followed by
 `extractfile`, is therefore not possible; read members sequentially.
 
+The `data` filter of `tarfile` does not restore ownership and resets
+permissions. To keep them, pass `backup_tar_filter` instead. It applies the
+`tar` filter of `tarfile` and additionally rejects hard links to a target
+outside of the destination:
+
+```python
+from securetar import backup_tar_filter
+
+inner_tar.extractall(Path("/restore"), filter=backup_tar_filter)
+```
+
+Symlinks are not restricted by this filter. Do not follow symlinks in the
+extracted data unless the archive is trusted.
+
 A wrong password raises `InvalidPasswordError` for version 3 files. For
 version 1 and 2 files, which carry no key check, a wrong password raises
 `SecureTarReadError` once the decrypted data turns out not to be a tar.
