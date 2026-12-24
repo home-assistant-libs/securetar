@@ -1982,6 +1982,20 @@ def test_import_tar_drops_stale_pax_size(tmp_path: Path, version: int) -> None:
             assert decrypted.read(len(plaintext) + 1) == plaintext
 
 
+@pytest.mark.parametrize("version", [2, 3])
+@pytest.mark.parametrize("source_size", [0, 50_000])
+def test_import_tar_source_too_short(version: int, source_size: int) -> None:
+    """Test importing a source which ends before the announced size."""
+    member = tarfile.TarInfo("inner.tar")
+    member.size = 100_000
+
+    with SecureTarArchive(
+        fileobj=io.BytesIO(), mode="w", password="hunter2", create_version=version
+    ) as archive:
+        with pytest.raises(SecureTarReadError, match="Unexpected end of source"):
+            archive.import_tar(io.BytesIO(b"x" * source_size), member)
+
+
 def test_securetararchive_import_tar_before_open() -> None:
     """Test SecureTarArchive.import_tar call before open."""
     tarinfo = tarfile.TarInfo("any.tgz")
