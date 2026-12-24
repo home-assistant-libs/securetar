@@ -379,6 +379,15 @@ class EncryptReader(CipherReader):
         """Return the total ciphertext size."""
         return self._ciphertext_size
 
+    def _read_plaintext(self, size: int) -> bytes:
+        """Read up to size bytes of plaintext, raise if the source ended early."""
+        data = self._source.read(size)
+        if not data and size > 0:
+            raise SecureTarReadError(
+                f"Unexpected end of source, expected {self._plaintext_size} bytes"
+            )
+        return data
+
 
 class CipherStreamFactory(ABC):
     """Abstract factory for creating cipher streams."""
@@ -545,7 +554,7 @@ class _AesCbcEncryptReader(EncryptReader):
             to_read = min(max(size, DEFAULT_BUFSIZE), remaining) if remaining > 0 else 0
 
             if to_read > 0:
-                plaintext = self._source.read(to_read)
+                plaintext = self._read_plaintext(to_read)
                 self._pos += len(plaintext)
                 padded = self._padder.update(plaintext)
                 if padded:
@@ -716,7 +725,7 @@ class _SecretStreamEncryptReader(EncryptReader):
             remaining = self._plaintext_size - self._pos
             to_read = min(V3_SECRETSTREAM_CHUNK_SIZE, remaining)
 
-            plaintext = self._source.read(to_read)
+            plaintext = self._read_plaintext(to_read)
             self._pos += len(plaintext)
 
             is_final = self._pos >= self._plaintext_size
