@@ -626,9 +626,14 @@ class _SecretStreamDecryptReader(DecryptReader):
             encrypted = self._source.read(chunk_size)
 
             self._pos += len(encrypted)
-            plaintext, tag = nss.crypto_secretstream_xchacha20poly1305_pull(
-                self._state, encrypted
-            )
+            try:
+                plaintext, tag = nss.crypto_secretstream_xchacha20poly1305_pull(
+                    self._state, encrypted
+                )
+            except CryptoError as err:
+                raise SecureTarReadError(
+                    f"Decryption failed, data is corrupt or truncated: {err}"
+                ) from err
             self._buffer += plaintext
 
             remaining = self._ciphertext_size - self._pos

@@ -13,7 +13,6 @@ from pathlib import Path, PurePath
 from typing import IO, Any
 from unittest.mock import Mock, patch
 
-import nacl
 import pytest
 
 import securetar
@@ -1629,13 +1628,13 @@ def test_encrypted_gzipped_tar_inside_tar_legacy_format(
         (
             "backup_empty.tar",
             "core_empty.tar.gz",
-            nacl.exceptions.ValueError,
+            SecureTarReadError,
             "Ciphertext is too short",
         ),
         (
             "backup_truncated.tar",
             "core_truncated.tar.gz",
-            nacl.exceptions.RuntimeError,
+            SecureTarReadError,
             "Unexpected failure",
         ),
     ],
@@ -1682,12 +1681,12 @@ def test_archive_secretstream_errors(
         ),
         (
             "core_empty.tar.gz",
-            nacl.exceptions.ValueError,
+            SecureTarReadError,
             "Ciphertext is too short",
         ),
         (
             "core_truncated.tar.gz",
-            nacl.exceptions.RuntimeError,
+            SecureTarReadError,
             "Unexpected failure",
         ),
     ],
@@ -1720,7 +1719,7 @@ def test_secretstream_errors(
 @pytest.mark.parametrize(
     ("tar_name", "password", "expected_exception"),
     [
-        ("core_empty.tar.gz", "hunter2", nacl.exceptions.ValueError),
+        ("core_empty.tar.gz", "hunter2", SecureTarReadError),
         ("core_early_final_tag.tar.gz", "wrong", InvalidPasswordError),
     ],
 )
@@ -1994,6 +1993,28 @@ def test_import_tar_source_too_short(version: int, source_size: int) -> None:
     ) as archive:
         with pytest.raises(SecureTarReadError, match="Unexpected end of source"):
             archive.import_tar(io.BytesIO(b"x" * source_size), member)
+
+
+@pytest.mark.parametrize("position", [500, V3_SECRETSTREAM_CHUNK_SIZE + 500])
+def test_corrupt_secretstream_raises_read_error(position: int) -> None:
+    """Test corrupt data in the first and in a later chunk."""
+    outer = io.BytesIO()
+    member = tarfile.TarInfo("inner.tar")
+    member.size = 2 * V3_SECRETSTREAM_CHUNK_SIZE
+    with SecureTarArchive(fileobj=outer, mode="w", password="hunter2") as archive:
+        archive.import_tar(io.BytesIO(bytes(member.size)), member)
+
+    outer.seek(0)
+    with tarfile.open(fileobj=outer) as outer_tar:
+        offset = outer_tar.getmember("inner.tar").offset_data
+    outer.getbuffer()[offset + position] ^= 1
+
+    outer.seek(0)
+    with SecureTarArchive(fileobj=outer, password="hunter2") as archive:
+        with archive.extract_tar(archive.tar.getmember("inner.tar")) as decrypted:
+            with pytest.raises(SecureTarReadError, match="Decryption failed"):
+                while decrypted.read(V3_SECRETSTREAM_CHUNK_SIZE):
+                    pass
 
 
 def test_securetararchive_import_tar_before_open() -> None:
