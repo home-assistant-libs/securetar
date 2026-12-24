@@ -406,6 +406,21 @@ def test_atomic_contents_add_skips_archive_itself(tmp_path: Path) -> None:
         assert set(tar_file.getnames()) == {".", "file"}
 
 
+@pytest.mark.parametrize("password", [None, "hunter2"])
+@pytest.mark.parametrize("gzip", [True, False])
+def test_atomic_contents_add_inner_tar_name_in_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, password: str | None, gzip: bool
+) -> None:
+    """Test only the outer tar is skipped, not a file named like the inner tar."""
+    tmp_path.joinpath("inner.tar").write_bytes(b"data")
+    monkeypatch.chdir(tmp_path)
+
+    with SecureTarArchive(tmp_path / "backup.tar", "w", password=password) as archive:
+        with archive.create_tar("./inner.tar", gzip=gzip) as inner_tar:
+            atomic_contents_add(inner_tar, tmp_path, lambda _: False, ".")
+            assert set(inner_tar.getnames()) == {".", "inner.tar"}
+
+
 def test_atomic_contents_add_parent_replaced_with_symlink(tmp_path: Path) -> None:
     """Test a directory replaced with a symlink while its content is added.
 
