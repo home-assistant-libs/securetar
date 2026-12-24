@@ -1252,7 +1252,13 @@ class InnerSecureTarFile(SecureTarFile):
         self._header_length = len(tar_info_header)
         fileobj.write(tar_info_header)
 
-        return super().__enter__()
+        tar = super().__enter__()
+        # TarFile.add() and atomic_contents_add() skip the file at the path of
+        # the archive. The inner tar has no path of its own, its name must not
+        # be taken for a file in the working directory. The file being written
+        # is the outer tar.
+        tar.name = outer_tar.name
+        return tar
 
     def __exit__(
         self,
