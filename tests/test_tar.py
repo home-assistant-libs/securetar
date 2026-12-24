@@ -29,6 +29,7 @@ from securetar import (
     InnerSecureTarFile,
     InvalidPasswordError,
     SecureTarArchive,
+    SecureTarCorruptError,
     SecureTarError,
     SecureTarFile,
     SecureTarHeader,
@@ -1631,25 +1632,25 @@ def test_encrypted_gzipped_tar_inside_tar_legacy_format(
         (
             "backup_early_final_tag.tar",
             "core_early_final_tag.tar.gz",
-            SecureTarError,
+            SecureTarCorruptError,
             "Unexpected final tag in secretstream decryption",
         ),
         (
             "backup_no_final_tag.tar",
             "core_no_final_tag.tar.gz",
-            SecureTarError,
+            SecureTarCorruptError,
             "Missing final tag in secretstream decryption",
         ),
         (
             "backup_empty.tar",
             "core_empty.tar.gz",
-            SecureTarReadError,
+            SecureTarCorruptError,
             "Ciphertext is too short",
         ),
         (
             "backup_truncated.tar",
             "core_truncated.tar.gz",
-            SecureTarReadError,
+            SecureTarCorruptError,
             "Unexpected failure",
         ),
     ],
@@ -1686,22 +1687,22 @@ def test_archive_secretstream_errors(
     [
         (
             "core_early_final_tag.tar.gz",
-            SecureTarError,
+            SecureTarCorruptError,
             "Unexpected final tag in secretstream decryption",
         ),
         (
             "core_no_final_tag.tar.gz",
-            SecureTarError,
+            SecureTarCorruptError,
             "Missing final tag in secretstream decryption",
         ),
         (
             "core_empty.tar.gz",
-            SecureTarReadError,
+            SecureTarCorruptError,
             "Ciphertext is too short",
         ),
         (
             "core_truncated.tar.gz",
-            SecureTarReadError,
+            SecureTarCorruptError,
             "Unexpected failure",
         ),
     ],
@@ -1734,7 +1735,7 @@ def test_secretstream_errors(
 @pytest.mark.parametrize(
     ("tar_name", "password", "expected_exception"),
     [
-        ("core_empty.tar.gz", "hunter2", SecureTarReadError),
+        ("core_empty.tar.gz", "hunter2", SecureTarCorruptError),
         ("core_early_final_tag.tar.gz", "wrong", InvalidPasswordError),
     ],
 )
@@ -2011,7 +2012,7 @@ def test_import_tar_source_too_short(version: int, source_size: int) -> None:
 
 
 @pytest.mark.parametrize("position", [500, V3_SECRETSTREAM_CHUNK_SIZE + 500])
-def test_corrupt_secretstream_raises_read_error(position: int) -> None:
+def test_corrupt_secretstream_raises_corrupt_error(position: int) -> None:
     """Test corrupt data in the first and in a later chunk."""
     outer = io.BytesIO()
     member = tarfile.TarInfo("inner.tar")
@@ -2027,9 +2028,32 @@ def test_corrupt_secretstream_raises_read_error(position: int) -> None:
     outer.seek(0)
     with SecureTarArchive(fileobj=outer, password="hunter2") as archive:
         with archive.extract_tar(archive.tar.getmember("inner.tar")) as decrypted:
-            with pytest.raises(SecureTarReadError, match="Decryption failed"):
+            with pytest.raises(SecureTarCorruptError, match="Decryption failed"):
                 while decrypted.read(V3_SECRETSTREAM_CHUNK_SIZE):
                     pass
+
+
+@pytest.mark.parametrize(
+    ("version", "expected_exception"),
+    [(2, SecureTarReadError), (3, InvalidPasswordError)],
+)
+def test_wrong_password_does_not_raise_corrupt_error(
+    version: int, expected_exception: type[Exception]
+) -> None:
+    """Test a wrong password can be told apart from corrupt data."""
+    outer = io.BytesIO()
+    with SecureTarArchive(
+        fileobj=outer, mode="w", password="hunter2", create_version=version
+    ) as archive:
+        with archive.create_tar("inner.tar", gzip=False):
+            pass
+
+    outer.seek(0)
+    with SecureTarArchive(fileobj=outer, password="wrong") as archive:
+        with pytest.raises(expected_exception) as exc_info:
+            with archive.extract_tar(archive.tar.getmember("inner.tar")) as decrypted:
+                decrypted.read(1)
+    assert not isinstance(exc_info.value, SecureTarCorruptError)
 
 
 def test_securetararchive_import_tar_before_open() -> None:
@@ -2417,7 +2441,7 @@ def test_v3_derivation_salt_equal_to_validation_salt_rejected() -> None:
     password = "hunter2"
     data = _v3_inner_tar_with_reused_validation_salt(password)
 
-    with pytest.raises(SecureTarReadError, match="derivation salt must differ"):
+    with pytest.raises(SecureTarCorruptError, match="derivation salt must differ"):
         SecureTarFile(fileobj=io.BytesIO(data), password=password).open()
 
 

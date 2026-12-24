@@ -118,6 +118,10 @@ A wrong password raises `InvalidPasswordError` for version 3 files. For
 version 1 and 2 files, which carry no key check, a wrong password raises
 `SecureTarReadError` once the decrypted data turns out not to be a tar.
 
+Corrupt or truncated data in a version 3 file raises `SecureTarCorruptError`, a
+subclass of `SecureTarReadError`. The password is checked first, so this error
+is not caused by a wrong password.
+
 ## Validating
 
 `SecureTarArchive.validate_password(member)` checks the password against an
