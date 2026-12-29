@@ -267,7 +267,17 @@ class InvalidPasswordError(SecureTarError):
 
 
 class SecureTarReadError(SecureTarError):
-    """SecureTar read error."""
+    """SecureTar read error.
+
+    For version 1 and 2 files, this is also raised for a wrong password.
+    """
+
+
+class SecureTarCorruptError(SecureTarReadError):
+    """Raised when a version 3 file is corrupt or truncated.
+
+    The password is checked before, so a wrong password is not the cause.
+    """
 
 
 def _is_valid_tar_header(data: bytes) -> bool:
@@ -631,18 +641,20 @@ class _SecretStreamDecryptReader(DecryptReader):
                     self._state, encrypted
                 )
             except CryptoError as err:
-                raise SecureTarReadError(
+                raise SecureTarCorruptError(
                     f"Decryption failed, data is corrupt or truncated: {err}"
                 ) from err
             self._buffer += plaintext
 
             remaining = self._ciphertext_size - self._pos
             if tag == NSS_TAG_FINAL and remaining != 0:
-                raise SecureTarReadError(
+                raise SecureTarCorruptError(
                     "Unexpected final tag in secretstream decryption"
                 )
             if remaining == 0 and tag != NSS_TAG_FINAL:
-                raise SecureTarReadError("Missing final tag in secretstream decryption")
+                raise SecureTarCorruptError(
+                    "Missing final tag in secretstream decryption"
+                )
 
             if tag == NSS_TAG_FINAL:
                 self._done = True
@@ -1699,7 +1711,7 @@ class KeyDerivationV3(KeyDerivationStrategy):
             # must therefore never be derived with the validation salt, as it
             # would be identical to the validation key stored in the header.
             if derivation_salt == self._validation_salt:
-                raise SecureTarReadError(
+                raise SecureTarCorruptError(
                     "Invalid SecureTar header: derivation salt must differ "
                     "from validation salt"
                 )
